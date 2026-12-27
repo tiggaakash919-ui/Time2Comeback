@@ -1,0 +1,12 @@
+# Maestro flow template for Time2Comeback.
+# Copy to flows/smoke.yaml, replace appId with the real applicationId, and selectors with real labels
+# or testTags. Run only with an authorized device/emulator and Maestro installed:
+#   maestro test .maestro/flows/smoke.yaml
+appId: com.example.app
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Replace with a real initial screen element"
+# - tapOn: "Replace with a real label or id"
+# - assertVisible: "Replace with the expected outcome"
+# - takeScreenshot: smoke-launch    # copy approved evidence into qa/artifacts/TASK-NNN/

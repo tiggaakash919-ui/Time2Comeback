@@ -1,0 +1,16 @@
+# Project Codex configuration. Loaded only after this workspace is trusted by Codex.
+# Global defaults live in ~/.codex/config.toml and the android-developer profile in
+# ~/.codex/android-developer.config.toml. See AGENTS.md and docs/WORKFLOW.md.
+
+project_doc_max_bytes = 65536
+
+[features]
+# Keep skill descriptions visible in the initial skill list (Codex 0.180 defaults to omitting them).
+omit_skill_descriptions = false
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 4
+
+# Optional Android/Kotlin docs MCP servers are intentionally NOT enabled here.
+# Enabling them needs user approval and credentials (see the environment setup report).
