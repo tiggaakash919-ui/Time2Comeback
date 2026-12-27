@@ -46,7 +46,7 @@
     <string name="tour_body">Your dashboard will grow from the study data you add. Start with one honest next step.</string>
     <string name="finish_setup">Open dashboard</string>
     <string name="home_greeting">Good to see you</string>
-    <string name="home_focus_title">Today's focus</string>
+    <string name="home_focus_title">Today\'s focus</string>
     <string name="home_focus_body">Your next step starts with a subject you choose.</string>
     <string name="home_subjects_title">Your subjects</string>
     <string name="home_empty_subjects">No subjects yet. Add one to start building your study space.</string>
