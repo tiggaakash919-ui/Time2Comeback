@@ -1,0 +1,142 @@
+name: Android Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Lint, Test & Build Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          {
+            echo "=== JAVA ==="
+            java -version 2>&1
+            javac -version 2>&1
+            echo "=== ANDROID SDK ROOT ==="
+            echo "ANDROID_HOME=${ANDROID_HOME:-}"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          } | tee build-logs/environment.log
+          sdkmanager --sdk_root="${ANDROID_HOME}" "platforms;android-37.2" "build-tools;37.0.0" 2>&1 | tee -a build-logs/environment.log
+          echo "=== INSTALLED SDK PACKAGES ===" | tee -a build-logs/environment.log
+          sdkmanager --sdk_root="${ANDROID_HOME}" --list_installed 2>&1 | tee -a build-logs/environment.log
+
+      - name: Set up Gradle (with wrapper & caching)
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Check Gradle Wrapper version
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --version --no-daemon 2>&1 | tee -a build-logs/environment.log
+
+      - name: Run Android Lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew lintDebug --no-daemon --stacktrace 2>&1 | tee build-logs/lint.log
+
+      - name: Run Unit Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee build-logs/unit-tests.log
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build-logs/assemble-debug.log
+
+      - name: Verify and stage Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -f "${APK_PATH}" ]]; then
+            echo "Expected APK not found at ${APK_PATH}" >&2
+            find app/build/outputs -maxdepth 4 2>/dev/null || true
+            exit 1
+          fi
+          APK_SIZE="$(stat -c%s "${APK_PATH}")"
+          if [[ "${APK_SIZE}" -le 0 ]]; then
+            echo "APK at ${APK_PATH} is empty (0 bytes)" >&2
+            exit 1
+          fi
+          mkdir -p artifacts
+          DEST_APK="artifacts/Time2Comeback-debug.apk"
+          cp "${APK_PATH}" "${DEST_APK}"
+          SHA256="$(sha256sum "${DEST_APK}" | awk '{print $1}')"
+          {
+            echo "## Time2Comeback Debug APK"
+            echo "- Source APK: \`${APK_PATH}\`"
+            echo "- Artifact file: \`Time2Comeback-debug.apk\`"
+            echo "- Size: \`${APK_SIZE}\` bytes"
+            echo "- SHA-256: \`${SHA256}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "Verified ${DEST_APK}: ${APK_SIZE} bytes (sha256: ${SHA256})"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Time2Comeback-debug.apk
+          path: artifacts/Time2Comeback-debug.apk
+          if-no-files-found: error
+          archive: false
+          retention-days: 30
+
+      - name: Upload lint and unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-test-and-lint-reports
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Preserve build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-build-logs
+          path: build-logs/
+          if-no-files-found: ignore
+          retention-days: 14
