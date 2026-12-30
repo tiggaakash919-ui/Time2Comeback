@@ -8,9 +8,23 @@ import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+/**
+ * Small, bounded retry policy for transient Gemini availability/network failures.
+ *
+ * A text generation request is safe to retry here because this client does not perform
+ * external side effects. Authentication and non-transient client errors are never retried.
+ */
+internal fun shouldRetryGeminiRequest(statusCode: Int): Boolean =
+    statusCode == 408 || statusCode == 429 || statusCode == 500 ||
+        statusCode == 502 || statusCode == 503 || statusCode == 504
+
+internal fun geminiRetryDelayMillis(attempt: Int): Long =
+    RETRY_BASE_DELAY_MILLIS * (1L shl attempt.coerceIn(0, MAX_RETRY_ATTEMPTS - 1))
 
 @Singleton
 class GeminiTutorDataSource @Inject constructor() {
@@ -24,18 +38,37 @@ class GeminiTutorDataSource @Inject constructor() {
             return@withContext TutorAnswer.EmptyResponse
         }
 
+        var lastResult: TutorAnswer = TutorAnswer.Offline
+        repeat(MAX_RETRY_ATTEMPTS) { attempt ->
+            lastResult = requestOnce(apiKey, history, language)
+            val retryable = lastResult == TutorAnswer.Offline ||
+                (lastResult is TutorAnswer.ServiceError &&
+                    shouldRetryGeminiRequest((lastResult as TutorAnswer.ServiceError).statusCode))
+            if (!retryable || attempt == MAX_RETRY_ATTEMPTS - 1) {
+                return@withContext lastResult
+            }
+            delay(geminiRetryDelayMillis(attempt))
+        }
+        lastResult
+    }
+
+    private fun requestOnce(
+        apiKey: String,
+        history: List<TutorTurn>,
+        language: String
+    ): TutorAnswer {
         val connection = try {
             (URL(GENERATE_ENDPOINT).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = TIMEOUT_MILLIS
-                readTimeout = TIMEOUT_MILLIS
+                connectTimeout = CONNECT_TIMEOUT_MILLIS
+                readTimeout = READ_TIMEOUT_MILLIS
                 doOutput = true
                 setRequestProperty(API_KEY_HEADER, apiKey)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
             }
         } catch (_: IOException) {
-            return@withContext TutorAnswer.Offline
+            return TutorAnswer.Offline
         }
 
         try {
@@ -44,7 +77,7 @@ class GeminiTutorDataSource @Inject constructor() {
             }
             val status = connection.responseCode
             if (status !in 200..299) {
-                return@withContext if (status == 401 || status == 403) {
+                return if (status == 401 || status == 403) {
                     TutorAnswer.MissingApiKey
                 } else {
                     TutorAnswer.ServiceError(status)
@@ -61,15 +94,15 @@ class GeminiTutorDataSource @Inject constructor() {
                     for (index in 0 until parts.length()) {
                         val partText = parts.optJSONObject(index)?.optString("text").orEmpty()
                         if (partText.isNotBlank()) {
-                            if (isNotEmpty()) append('\n')
+                            if (isNotEmpty()) append('\\n')
                             append(partText)
                         }
                     }
                 }.trim()
             }.getOrNull()
-            if (answer.isNullOrBlank()) TutorAnswer.EmptyResponse else TutorAnswer.Success(answer)
+            return if (answer.isNullOrBlank()) TutorAnswer.EmptyResponse else TutorAnswer.Success(answer)
         } catch (_: IOException) {
-            TutorAnswer.Offline
+            return TutorAnswer.Offline
         } finally {
             connection.disconnect()
         }
@@ -101,10 +134,15 @@ class GeminiTutorDataSource @Inject constructor() {
         const val GENERATE_ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
         const val API_KEY_HEADER = "x-goog-api-key"
-        const val TIMEOUT_MILLIS = 30_000
+        const val CONNECT_TIMEOUT_MILLIS = 15_000
+        // Newer Gemini models can take longer to return their first token under load.
+        const val READ_TIMEOUT_MILLIS = 60_000
         const val MAX_OUTPUT_TOKENS = 1_200
         const val MAX_HISTORY_TURNS = 20
         const val USER_ROLE = "user"
         const val MODEL_ROLE = "model"
     }
 }
+
+private const val MAX_RETRY_ATTEMPTS = 3
+private const val RETRY_BASE_DELAY_MILLIS = 800L
